@@ -247,7 +247,7 @@ except Exception as exc:
     st.stop()
 
 # ----------------------------------------------------------------------------
-# Data Loading & Auto-Generation for Cloud Deployment (2016–2025)
+# Data Loading & Auto-Generation (Checks local directory first)
 # ----------------------------------------------------------------------------
 REQUIRED_COLS = {"country", "geo_code", "year", "renewable_share_pct"}
 TARGET_LAST_YEAR = 2025
@@ -275,8 +275,6 @@ def _span(frame):
 
 @st.cache_data
 def load_dataset():
-    # Collect every candidate dataset and keep the one that reaches the latest year,
-    # so an older CSV (e.g. ending in 2023) can never shadow a newer one.
     candidates = []
     if hasattr(cmap, "load_data"):
         try:
@@ -321,14 +319,6 @@ def load_dataset():
         rows.append({"country": "European Union - 27 countries (from 2020)", "geo_code": "EU27_2020", "year": y, "renewable_share_pct": round(17.8 + y_i * 0.75, 2), "data_flag": "Demo", "is_aggregate": True})
 
     df_generated = pd.DataFrame(rows)
-    proc_dir = os.path.join(PROJECT_ROOT, "data", "processed")
-    out_csv = os.path.join(proc_dir, "renewable_energy_shares.csv")
-    try:
-        os.makedirs(proc_dir, exist_ok=True)
-        df_generated.to_csv(out_csv, index=False)
-    except Exception:
-        pass
-
     return df_generated, True
 
 def fallback_enrich(raw_df):
@@ -367,8 +357,8 @@ else:
 
 COUNTRIES = sorted(d_all["country"].dropna().unique())
 DATA_YEARS = sorted(int(y) for y in d_all["year"].dropna().unique())
-YR_FULL = (DATA_YEARS[0], DATA_YEARS[-1])                      # years that actually have data
-YEARS = list(range(min(DATA_YEARS[0], 2016), max(DATA_YEARS[-1], TARGET_LAST_YEAR) + 1))  # slider always reaches 2025
+YR_FULL = (DATA_YEARS[0], DATA_YEARS[-1])                      
+YEARS = list(range(min(DATA_YEARS[0], 2016), max(DATA_YEARS[-1], TARGET_LAST_YEAR) + 1))  
 LATEST = YEARS[-1]
 DEFAULT_SEL = sorted(c for c in ["Germany", "France", "Hungary", "Sweden", "Poland"] if c in COUNTRIES) or COUNTRIES[:5]
 
@@ -376,7 +366,6 @@ DEFAULT_SEL = sorted(c for c in ["Germany", "France", "Hungary", "Sweden", "Pola
 # Helpers
 # ----------------------------------------------------------------------------
 def show_plot(fig, key):
-    """Render a Plotly figure full-width; works across Streamlit versions."""
     try:
         st.plotly_chart(fig, width="stretch", key=key, config={"displaylogo": False, "responsive": True})
     except TypeError:
@@ -422,7 +411,6 @@ def call_viz(fn, primary_arg, uirev=None, preserve_geo=False, **kwargs):
     return apply_apple_plotly_theme(fig, uirev=uirev, preserve_geo=preserve_geo)
 
 def safe_viz(fn, primary_arg, label, height, **kwargs):
-    """call_viz wrapper: never crashes the page, always returns a Figure."""
     try:
         fig = call_viz(fn, primary_arg, **kwargs)
     except Exception as exc:
@@ -534,11 +522,9 @@ def build_movers_dumbbell(yr_win, selected):
     )
     return apply_apple_plotly_theme(fig, uirev=f"movers-{start_yr}-{end_yr}")
 
-# ---- native chart builders for Trends / Matrix / Spread (driven by the Streamlit controls) ----
 PALETTE = ["#0A84FF", "#30D158", "#FFD60A", "#FF453A", "#BF5AF2", "#64D2FF", "#FF9F0A", "#AC8E68", "#5E5CE6", "#FF375F"]
 
 def _share_pivot():
-    """rows = year, columns = country (aggregates excluded)."""
     return d_all.pivot_table(index="year", columns="country", values="renewable_share_pct", aggfunc="mean").sort_index()
 
 def _eu_series():
@@ -577,7 +563,7 @@ def build_trend(mode, selected, show_eu, show_target, target_pct, yr_win):
     if not chosen:
         chosen = list(latest.head(10).index)
         note = "no countries selected · showing the top 10 by latest share"
-    chosen = [c for c in latest.index if c in chosen]          # ranked by latest share
+    chosen = [c for c in latest.index if c in chosen]          
     tp = tf(p)
     fig = go.Figure()
     for i, c in enumerate(chosen):
@@ -704,15 +690,11 @@ def country_stats_table(selected, yr_win, target_pct):
 # ----------------------------------------------------------------------------
 # Sidebar Controls & State Initialization
 # ----------------------------------------------------------------------------
-# Widget state lives under the widgets' own keys; button callbacks modify it
-# *before* the widgets are re-instantiated, which is the supported pattern.
 if "countries" not in st.session_state:
     st.session_state["countries"] = list(DEFAULT_SEL)
 else:
     st.session_state["countries"] = [c for c in st.session_state["countries"] if c in COUNTRIES]
 
-# Year / metric / target / countries are controlled from the sidebar AND from the bar under the menu
-# (so they stay reachable when the sidebar is closed). One value in session_state is the source of truth.
 import zlib
 st.session_state.setdefault("S_year", LATEST)
 st.session_state.setdefault("S_metric", list(MAP_METRICS.keys())[0])
@@ -723,8 +705,6 @@ if st.session_state["S_metric"] not in MAP_METRICS:
     st.session_state["S_metric"] = list(MAP_METRICS.keys())[0]
 
 def _wkey(tag, skey):
-    # the key contains the current value: when the value changes the widget is rebuilt with it,
-    # so both copies (sidebar + main bar) always show the same value.
     return f"{tag}_{skey}_{zlib.crc32(str(st.session_state[skey]).encode())}"
 
 def _commit(skey, wkey):
@@ -743,7 +723,6 @@ def synced_select(where, label, skey, tag, options, collapsed=False):
     return where.selectbox(label, options=options, index=idx, key=wkey, on_change=_commit(skey, wkey),
                            label_visibility="collapsed" if collapsed else "visible")
 
-# country selection: sidebar multiselect (key "countries") is the source, the main-bar copy follows it
 st.session_state["countries_main"] = list(st.session_state["countries"])
 
 def _main_to_side():
@@ -811,18 +790,15 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
 # ----------------------------------------------------------------------------
-# Main Content (title lives in the top bar, see CSS)
+# Main Content
 # ----------------------------------------------------------------------------
-if IS_DEMO:
-    st.warning("Showing **demo data** because `renewable_energy_shares.csv` was not found in the project folder.")
-elif DATA_YEARS[-1] < TARGET_LAST_YEAR:
+if DATA_YEARS[-1] < TARGET_LAST_YEAR:
     st.warning(f"The loaded dataset only contains data up to **{DATA_YEARS[-1]}**. Add a CSV that includes {DATA_YEARS[-1] + 1}–{TARGET_LAST_YEAR} to see those years.")
 
 NAV_ITEMS = ["Overview", "Trends", "Movers", "Spread & Outliers", "Matrix", "Data"]
 with st.container(key="nav"):
     nav = st.radio("View", NAV_ITEMS, horizontal=True, key="nav_tab", label_visibility="collapsed")
 
-# values used by every view (read AFTER the widgets above so callbacks are already applied)
 year_val = st.session_state["S_year"]
 metric_val = st.session_state["S_metric"]
 target_val = st.session_state["S_target"]
